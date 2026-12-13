@@ -1,11 +1,13 @@
 import { extension } from 'mime-types'
 import { tzlib_get_ical_block } from 'timezones-ical-library'
-import { isSecondOccurrence, validateRule } from './validate-rule.js'
-import type { CalendarDate, CalendarMoment, RelatedTo, Address, Duration, Event, Todo, Journal, Alarm, Timezone, Rule, Klass, Transp, Method, Calscale, FreeBusy, FreeBusyPeriod, FreeBusyType, Availability, Available, BusyType, DateListPropertyName } from './types.js'
+import { isSecondOccurrence, validateRule } from './validate-rule.ts'
+import { Day, Frequency } from './types.ts'
+import type { CalendarDate, EndDatePropertyName, RelatedTo, Address, Duration, Event, Todo, TodoDates, Journal, RecurrenceStart, Alarm, Timezone, Rule, Klass, Transp, Method, Calscale, FreeBusy, FreeBusyPeriod, FreeBusyType, Availability, Available, BusyType, DateListPropertyName } from './types.ts'
+
+export { Day, Frequency }
 
 export type {
   CalendarDate,
-  CalendarMoment,
   Action,
   Address,
   Alarm,
@@ -32,7 +34,7 @@ export type {
   Todo,
   TodoStatus,
   Transp,
-} from './types.js'
+} from './types.ts'
 
 interface IBase {
   readonly ics: string
@@ -42,41 +44,40 @@ interface ICalendarComponent extends IBase {
   readonly timezones: readonly string[]
 }
 
-export enum Day {
-  mo = 'MO',
-  tu = 'TU',
-  we = 'WE',
-  th = 'TH',
-  fr = 'FR',
-  sa = 'SA',
-  su = 'SU',
-}
-
 const BR = '\r\n'
 
-function asInstant(value: CalendarMoment): Temporal.Instant {
-  return Temporal.Instant.fromEpochNanoseconds(value.epochNanoseconds)
+// Compare and serialize DATE-TIME values at iCalendar's whole-second precision.
+function instantAtSecondPrecision(value: Temporal.Instant | Temporal.ZonedDateTime): Temporal.Instant {
+  const instant = value instanceof Temporal.Instant ? value : value.toInstant()
+  return instant.round({ smallestUnit: 'second', roundingMode: 'floor' })
 }
 
-function compareMoments(start: CalendarMoment, end: CalendarMoment): number {
-  // iCalendar DATE-TIME has second precision, so distinct subsecond inputs
-  // must not produce equal or inverted boundaries after serialization.
-  return Temporal.Instant.compare(
-    asInstant(start).round({ smallestUnit: 'second', roundingMode: 'floor' }),
-    asInstant(end).round({ smallestUnit: 'second', roundingMode: 'floor' }),
-  )
-}
-
-function validateEnd(start: CalendarDate, end?: CalendarDate) {
-  if (end === undefined) return
-
-  if ((start instanceof Temporal.PlainDate) !== (end instanceof Temporal.PlainDate)) {
-    throw new Error('start and end must both be dates or both be moments')
+function compareDateRange(
+  start: Temporal.PlainDate | Temporal.Instant | Temporal.ZonedDateTime,
+  end: Temporal.PlainDate | Temporal.Instant | Temporal.ZonedDateTime,
+  name: EndDatePropertyName,
+): number {
+  if (start instanceof Temporal.PlainDate && end instanceof Temporal.PlainDate) {
+    return Temporal.PlainDate.compare(start, end)
   }
-  const comparison = start instanceof Temporal.PlainDate
-    ? Temporal.PlainDate.compare(start, end as Temporal.PlainDate)
-    : compareMoments(start, end as CalendarMoment)
-  if (comparison >= 0) throw new Error('end must be after start')
+  if (start instanceof Temporal.PlainDate || end instanceof Temporal.PlainDate) {
+    throw new Error(`${name} must have the same value type as DTSTART`)
+  }
+  return Temporal.Instant.compare(instantAtSecondPrecision(start), instantAtSecondPrecision(end))
+}
+
+function validateEnd(
+  start: Temporal.PlainDate | Temporal.Instant | Temporal.ZonedDateTime,
+  end: Temporal.PlainDate | Temporal.Instant | Temporal.ZonedDateTime,
+) {
+  if (compareDateRange(start, end, 'DTEND') >= 0) throw new Error('DTEND must be after DTSTART')
+}
+
+function validateDue(
+  start: Temporal.PlainDate | Temporal.Instant | Temporal.ZonedDateTime,
+  due: Temporal.PlainDate | Temporal.Instant | Temporal.ZonedDateTime,
+) {
+  if (compareDateRange(start, due, 'DUE') >= 0) throw new Error('DUE must be after DTSTART')
 }
 
 function compactDate(value: Temporal.PlainDate): string {
@@ -87,8 +88,8 @@ function compactDateTime(value: Temporal.PlainDateTime): string {
   return value.toString({ calendarName: 'never', smallestUnit: 'second' }).replaceAll('-', '').replaceAll(':', '')
 }
 
-function dateWithUTCTime(now: CalendarMoment) {
-  return compactDateTime(asInstant(now).toZonedDateTimeISO('UTC').toPlainDateTime())
+function dateWithUTCTime(now: Temporal.Instant | Temporal.ZonedDateTime) {
+  return compactDateTime(instantAtSecondPrecision(now).toZonedDateTimeISO('UTC').toPlainDateTime())
 }
 
 function usesLocalTimezone(value: Temporal.ZonedDateTime): boolean {
@@ -214,7 +215,7 @@ function recurrenceRule({
   interval,
   count,
   until,
-  wkst = 'MO',
+  wkst = Day.mo,
   byday,
   byweekno,
   bymonth,
@@ -434,7 +435,10 @@ export class VEvent extends VBase implements ICalendarComponent {
     } = data
 
     this.#start = start
-    validateEnd(start, end)
+    if (end) {
+      validateEnd(start, end)
+      this.#end = end
+    }
     if (data.rdate) {
       dateListProperty('RDATE', data.rdate, start)
       this.#rdate = data.rdate.slice()
@@ -442,9 +446,6 @@ export class VEvent extends VBase implements ICalendarComponent {
     if (data.exdate) {
       dateListProperty('EXDATE', data.exdate, start)
       this.#exdate = data.exdate.slice()
-    }
-    if (end !== undefined) {
-      this.#end = end
     }
     if (location?.length) {
       this.#location = location
@@ -521,7 +522,7 @@ export class VEvent extends VBase implements ICalendarComponent {
   get ics() {
     const temp: string[] = []
     temp.push('BEGIN:VEVENT')
-    temp.push(`UID:${this.uid}`)
+    temp.push(folding(`UID:${escapeText(this.uid)}`))
     temp.push(`DTSTAMP${dateTimeProperty(this.stamp)}`)
     if (this.#lastModified) {
       temp.push(`LAST-MODIFIED${dateTimeProperty(this.#lastModified)}`)
@@ -603,19 +604,19 @@ export class VEvent extends VBase implements ICalendarComponent {
 }
 
 export class VAvailable extends VBase implements ICalendarComponent {
-  #start: CalendarMoment
-  #end?: CalendarMoment
+  #start: Temporal.Instant | Temporal.ZonedDateTime
+  #end?: Temporal.Instant | Temporal.ZonedDateTime
   #duration?: Duration
   #created?: Temporal.Instant
   #description?: string
   #lastModified?: Temporal.Instant
   #location?: string
-  #recurrenceId?: CalendarMoment
+  #recurrenceId?: Temporal.Instant | Temporal.ZonedDateTime
   #rrule?: Rule
   #summary?: string
   #categories?: string[]
-  #rdate?: CalendarMoment[]
-  #exdate?: CalendarMoment[]
+  #rdate?: (Temporal.Instant | Temporal.ZonedDateTime)[]
+  #exdate?: (Temporal.Instant | Temporal.ZonedDateTime)[]
   #xProps?: { [xKey: string]: string } = {}
 
   constructor(data: Available) {
@@ -644,8 +645,8 @@ export class VAvailable extends VBase implements ICalendarComponent {
     validateXProps(xProps)
 
     this.#start = start
-    validateEnd(start, end)
-    if (end !== undefined) {
+    if (end) {
+      validateEnd(start, end)
       this.#end = end
     }
     if (duration) {
@@ -696,7 +697,7 @@ export class VAvailable extends VBase implements ICalendarComponent {
   get ics() {
     const temp: string[] = []
     temp.push('BEGIN:AVAILABLE')
-    temp.push(`UID:${this.uid}`)
+    temp.push(folding(`UID:${escapeText(this.uid)}`))
     temp.push(`DTSTAMP${dateTimeProperty(this.stamp)}`)
     temp.push(`DTSTART${dateTimeProperty(this.#start)}`)
     if (this.#end !== undefined) {
@@ -745,8 +746,8 @@ export class VAvailable extends VBase implements ICalendarComponent {
 }
 
 export class VAvailability extends VBase implements ICalendarComponent {
-  #start?: CalendarMoment
-  #end?: CalendarMoment
+  #start?: Temporal.Instant | Temporal.ZonedDateTime
+  #end?: Temporal.Instant | Temporal.ZonedDateTime
   #duration?: Duration
   #busyType?: BusyType
   #klass?: Klass
@@ -784,7 +785,7 @@ export class VAvailability extends VBase implements ICalendarComponent {
       xProps,
     } = data
 
-    if (start !== undefined) {
+    if (start && end) {
       validateEnd(start, end)
     }
     if (end !== undefined && duration !== undefined) {
@@ -866,7 +867,7 @@ export class VAvailability extends VBase implements ICalendarComponent {
   get ics() {
     const temp: string[] = []
     temp.push('BEGIN:VAVAILABILITY')
-    temp.push(`UID:${this.uid}`)
+    temp.push(folding(`UID:${escapeText(this.uid)}`))
     temp.push(`DTSTAMP${dateTimeProperty(this.stamp)}`)
     if (this.#busyType) {
       temp.push(`BUSYTYPE:${this.#busyType}`)
@@ -926,8 +927,8 @@ export class VAvailability extends VBase implements ICalendarComponent {
 }
 
 export class VFreeBusy extends VBase implements IBase {
-  #start?: CalendarMoment
-  #end?: CalendarMoment
+  #start?: Temporal.Instant | Temporal.ZonedDateTime
+  #end?: Temporal.Instant | Temporal.ZonedDateTime
   #organizer?: Address
   #attendee?: Address | Address[]
   #contact?: string | string[]
@@ -955,7 +956,7 @@ export class VFreeBusy extends VBase implements IBase {
     }
 
 
-    if (start && end && compareMoments(start, end) >= 0) {
+    if (start && end && Temporal.Instant.compare(instantAtSecondPrecision(start), instantAtSecondPrecision(end)) >= 0) {
       throw new Error('end must be after start')
     }
     for (const period of freeBusy) {
@@ -1004,7 +1005,7 @@ export class VFreeBusy extends VBase implements IBase {
       throw new Error('freeBusy period must not include both end and duration')
     }
 
-    if (period.end && compareMoments(period.start, period.end) >= 0) {
+    if (period.end && Temporal.Instant.compare(instantAtSecondPrecision(period.start), instantAtSecondPrecision(period.end)) >= 0) {
       throw new Error('freeBusy period end must be after start')
     }
     validateFreeBusyType(period.type)
@@ -1028,13 +1029,13 @@ export class VFreeBusy extends VBase implements IBase {
   get ics() {
     const temp: string[] = []
     temp.push('BEGIN:VFREEBUSY')
-    temp.push(`UID:${this.uid}`)
+    temp.push(folding(`UID:${escapeText(this.uid)}`))
     temp.push(`DTSTAMP${dateTimeProperty(this.stamp)}`)
     if (this.#start) {
-      temp.push(`DTSTART${dateTimeProperty(asInstant(this.#start))}`)
+      temp.push(`DTSTART:${dateWithUTCTime(this.#start)}Z`)
     }
     if (this.#end) {
-      temp.push(`DTEND${dateTimeProperty(asInstant(this.#end))}`)
+      temp.push(`DTEND:${dateWithUTCTime(this.#end)}Z`)
     }
     if (this.#organizer) {
       temp.push(folding(createOrganizer(this.#organizer)))
@@ -1068,6 +1069,7 @@ export class VFreeBusy extends VBase implements IBase {
 
 export class VTodo extends VBase implements ICalendarComponent {
   #relatedTo?: RelatedTo | RelatedTo[]
+  #start?: CalendarDate
   #due?: CalendarDate
   #summary?: string
   #description?: string
@@ -1078,9 +1080,10 @@ export class VTodo extends VBase implements ICalendarComponent {
   #categories?: string[]
   #alarms: VAlarm[]
 
-  constructor(data: Todo) {
+  constructor(data: Todo & TodoDates & RecurrenceStart) {
     super(data)
     const {
+      start,
       due,
       summary,
       description,
@@ -1090,7 +1093,11 @@ export class VTodo extends VBase implements ICalendarComponent {
       categories,
       rrule,
     } = data
-    if (due !== undefined) {
+    if (start) {
+      this.#start = start
+    }
+    if (due) {
+      if (start) validateDue(start, due)
       this.#due = due
     }
     if (summary?.length) {
@@ -1112,7 +1119,7 @@ export class VTodo extends VBase implements ICalendarComponent {
       this.#priority = priority
     }
     if (rrule) {
-      validateRule(rrule, due)
+      validateRule(rrule, start)
       this.#rrule = rrule
     }
     if (data.relatedTo) {
@@ -1126,14 +1133,17 @@ export class VTodo extends VBase implements ICalendarComponent {
   }
 
   get timezones(): readonly string[] {
-    return dateTimezones(this.#due)
+    return dateTimezones(this.#start, this.#due)
   }
 
   get ics() {
     const temp: string[] = []
     temp.push('BEGIN:VTODO')
-    temp.push('UID:' + this.uid)
+    temp.push(folding(`UID:${escapeText(this.uid)}`))
     temp.push(`DTSTAMP${dateTimeProperty(this.stamp)}`)
+    if (this.#start) {
+      temp.push(`DTSTART${dateTimeProperty(this.#start)}`)
+    }
     if (this.#due) {
       temp.push(`DUE${dateTimeProperty(this.#due)}`)
     }
@@ -1177,7 +1187,7 @@ export class VJournal extends VBase implements ICalendarComponent {
   #description?: string
   #rrule?: Rule
 
-  constructor(data: Journal) {
+  constructor(data: Journal & RecurrenceStart) {
     super(data)
     const {
       start,
@@ -1210,7 +1220,7 @@ export class VJournal extends VBase implements ICalendarComponent {
   get ics() {
     const temp: string[] = []
     temp.push('BEGIN:VJOURNAL')
-    temp.push(`UID:${this.uid}`)
+    temp.push(folding(`UID:${escapeText(this.uid)}`))
     if (this.stamp) {
       temp.push(`DTSTAMP${dateTimeProperty(this.stamp)}`)
     }

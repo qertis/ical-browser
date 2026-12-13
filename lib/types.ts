@@ -1,7 +1,6 @@
 /// <reference lib="esnext.temporal" preserve="true" />
 
 export type CalendarDate = Temporal.PlainDate | Temporal.Instant | Temporal.ZonedDateTime
-export type CalendarMoment = Temporal.Instant | Temporal.ZonedDateTime
 
 export type RelType = 'PARENT' | 'CHILD' | 'SIBLING'
 
@@ -15,16 +14,33 @@ export type Address = string | {
   uri: string
 }
 
-export type RuleFreq = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'
+export enum Day {
+  mo = 'MO',
+  tu = 'TU',
+  we = 'WE',
+  th = 'TH',
+  fr = 'FR',
+  sa = 'SA',
+  su = 'SU',
+}
 
-export type RuleDay = 'MO' | 'TU' | 'WE' | 'TH' | 'FR' | 'SA' | 'SU'
+export enum Frequency {
+  daily = 'DAILY',
+  weekly = 'WEEKLY',
+  monthly = 'MONTHLY',
+  yearly = 'YEARLY',
+}
+
+export type RuleFreq = `${Frequency}`
+
+export type RuleDay = `${Day}`
 
 export type Rule = {
   freq: RuleFreq
   count?: number
   interval?: number
   until?: CalendarDate
-  wkst?: 'MO' | 'SU'
+  wkst?: `${Day.mo | Day.su}`
   byday?: RuleDay | RuleDay[]
   byweekno?: number | number[]
   bymonth?: number | number[]
@@ -54,13 +70,15 @@ export type FreeBusyType = 'FREE' | 'BUSY' | 'BUSY-TENTATIVE' | 'BUSY-UNAVAILABL
 
 export type BusyType = 'BUSY' | 'BUSY-UNAVAILABLE' | 'BUSY-TENTATIVE'
 
+export type EndDatePropertyName = 'DTEND' | 'DUE'
+
 export type DateListPropertyName = 'RDATE' | 'EXDATE'
 
 export interface Availability {
   uid?: string
   stamp?: Temporal.Instant
-  start?: CalendarMoment
-  end?: CalendarMoment
+  start?: Temporal.Instant | Temporal.ZonedDateTime
+  end?: Temporal.Instant | Temporal.ZonedDateTime
   duration?: Duration
   busyType?: BusyType
   klass?: Klass
@@ -80,35 +98,35 @@ export interface Availability {
 export interface Available {
   uid?: string
   stamp?: Temporal.Instant
-  start: CalendarMoment
-  end?: CalendarMoment
+  start: Temporal.Instant | Temporal.ZonedDateTime
+  end?: Temporal.Instant | Temporal.ZonedDateTime
   duration?: Duration
   created?: Temporal.Instant
   description?: string
   lastModified?: Temporal.Instant
   location?: string
-  recurrenceId?: CalendarMoment
+  recurrenceId?: Temporal.Instant | Temporal.ZonedDateTime
   rrule?: Rule
   summary?: string
   categories?: string[]
-  rdate?: CalendarMoment[]
-  exdate?: CalendarMoment[]
+  rdate?: (Temporal.Instant | Temporal.ZonedDateTime)[]
+  exdate?: (Temporal.Instant | Temporal.ZonedDateTime)[]
   xProps?: { [xKey: string]: string }
 }
 
 export type FreeBusyPeriod = {
-  start: CalendarMoment
+  start: Temporal.Instant | Temporal.ZonedDateTime
   type?: FreeBusyType
 } & (
-  | { end: CalendarMoment; duration?: never }
+  | { end: Temporal.Instant | Temporal.ZonedDateTime; duration?: never }
   | { end?: never; duration: Duration }
 )
 
 export interface FreeBusy {
   uid?: string
   stamp?: Temporal.Instant
-  start?: CalendarMoment
-  end?: CalendarMoment
+  start?: Temporal.Instant | Temporal.ZonedDateTime
+  end?: Temporal.Instant | Temporal.ZonedDateTime
   organizer?: Address
   attendee?: Address | Address[]
   contact?: string | string[]
@@ -118,7 +136,7 @@ export interface FreeBusy {
   xProps?: { [xKey: string]: string }
 }
 
-interface EventBase {
+interface EventBase<T extends CalendarDate> {
   uid: string
   relatedTo?: RelatedTo | RelatedTo[]
   location?: string
@@ -126,8 +144,8 @@ interface EventBase {
   summary?: string
   description?: string
   stamp?: Temporal.Instant
-  start: CalendarDate
-  end?: CalendarDate
+  start: T
+  end?: T
   startTz?: never
   endTz?: never
   attach?: string | string[]
@@ -155,16 +173,29 @@ type GroupEvent = {
   attendee: Address | Address[]
 }
 
-export type Event = EventBase & (PersonalEvent | GroupEvent)
+export type Event = (
+  | EventBase<Temporal.PlainDate>
+  | EventBase<Temporal.Instant | Temporal.ZonedDateTime>
+) & (PersonalEvent | GroupEvent)
 
 export type TodoStatus = 'NEEDS-ACTION' | 'COMPLETED' | 'IN-PROCESS' | 'CANCELLED'
 
 export type Action = 'DISPLAY' | 'AUDIO' | 'EMAIL' | 'PROCEDURE'
 
+export type RecurrenceStart =
+  | { rrule: Rule; start: CalendarDate }
+  | { rrule?: never; start?: CalendarDate }
+
+export type TodoDates =
+  | { start?: Temporal.PlainDate; due?: Temporal.PlainDate }
+  | { start?: Temporal.Instant | Temporal.ZonedDateTime; due?: Temporal.Instant | Temporal.ZonedDateTime }
+
 export interface Todo {
   uid: string
   relatedTo?: RelatedTo | RelatedTo[]
   stamp?: Temporal.Instant
+  start?: CalendarDate
+  rrule?: Rule
   due?: CalendarDate
   summary?: string
   categories?: string[]
@@ -172,7 +203,6 @@ export interface Todo {
   priority?: number
   status?: TodoStatus
   klass?: Klass
-  rrule?: Rule
 }
 
 export interface Journal {
@@ -180,9 +210,9 @@ export interface Journal {
   relatedTo?: RelatedTo | RelatedTo[]
   stamp?: Temporal.Instant
   start?: CalendarDate
+  rrule?: Rule
   summary?: string
   description?: string
-  rrule?: Rule
 }
 
 export interface Alarm {

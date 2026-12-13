@@ -184,14 +184,18 @@ calendar.addEvent(event)
 import ICalendar, { VTodo } from 'ical-browser'
 
 const calendar = new ICalendar()
-const todo = new VTodo({
+calendar.addTodo(new VTodo({
   uid: 'todo-1@example.com',
   summary: 'Prepare report',
   description: 'Prepare monthly report',
   due: Temporal.Instant.from('2026-07-01T09:00:00Z'),
-})
-
-calendar.addTodo(todo)
+}))
+calendar.addTodo(new VTodo({
+  uid: 'monthly-review@example.com',
+  start: Temporal.PlainDate.from('2026-07-01'),
+  due: Temporal.PlainDate.from('2026-07-03'),
+  rrule: { freq: 'MONTHLY', count: 6 },
+}))
 ```
 
 ### Journal

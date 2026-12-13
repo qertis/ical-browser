@@ -12,8 +12,29 @@ import {
   VAvailability,
   VAvailable,
   Day,
+  Frequency,
   default as ICalendar,
 } from '../lib/index'
+
+test('UID survives folding and matches RELATED-TO after import', () => {
+  const uid = 'отчёт😀'.repeat(10) + '\\n;one,two\nnext@example.com'
+  const start = Temporal.Instant.from('2026-09-15T10:00:00Z')
+  const child = new VEvent({ uid: 'child', start, relatedTo: { uid, reltype: 'PARENT' } })
+  const parent = new ICAL.Component(ICAL.parse(child.ics)).getFirstPropertyValue('related-to')
+  assert.equal(parent, uid)
+  for (const component of [
+    new VEvent({ uid, start }),
+    new VTodo({ uid, due: start }),
+    new VJournal({ uid, start }),
+    new VAvailable({ uid, start }),
+    new VAvailability({ uid }),
+    new VFreeBusy({ uid, freeBusy: [{ start, duration: 'PT1H' }] }),
+  ]) {
+    const ics = component.ics
+    for (const line of ics.split('\r\n')) assert.ok(Buffer.byteLength(line) <= 75)
+    assert.equal(new ICAL.Component(ICAL.parse(ics)).getFirstPropertyValue('uid'), parent)
+  }
+})
 
 for (const Component of [VEvent, VTodo, VJournal]) {
   test(`${Component.name} serializes RELATED-TO relations`, () => {
@@ -131,10 +152,10 @@ test('icalendar', () => {
     sequence: 1,
     priority: 5,
     rrule: {
-      freq: 'WEEKLY',
+      freq: Frequency.yearly,
       interval: 2,
       until: Temporal.Instant.from('2024-12-31T23:59:59.611Z'),
-      wkst: 'MO',
+      wkst: Day.mo,
       byday: ['MO', 'WE', 'FR'],
       bymonthday: [5, 15, 25],
       byweekno: [10, 20],
@@ -162,7 +183,7 @@ test('icalendar', () => {
   assert.ok(event.includes('DTSTART;TZID=America/New_York:20240101T051000'))
   assert.ok(event.includes('DTEND;TZID=America/New_York:20240102T051200'))
   assert.ok(event.includes('LAST-MODIFIED:20240730T072628Z'))
-  assert.ok(event.replace(/\r\n /g, '').includes('RRULE:FREQ=WEEKLY;INTERVAL=2;UNTIL=20241231T235959Z;WKST=MO;BYDAY=MO,WE,FR;BYWEEKNO=10,20;BYMONTHDAY=5,15,25;BYYEARDAY=100,200'))
+  assert.ok(event.replace(/\r\n /g, '').includes('RRULE:FREQ=YEARLY;INTERVAL=2;UNTIL=20241231T235959Z;WKST=MO;BYDAY=MO,WE,FR;BYWEEKNO=10,20;BYMONTHDAY=5,15,25;BYYEARDAY=100,200'))
   assert.ok(!event.includes('BYWEEKNO10,20'))
   assert.ok(!event.includes('BYYEARDAY100,200'))
 
@@ -213,6 +234,61 @@ test('icalendar', () => {
   assert.ok(eventData)
   assert.equal(eventData.getFirstPropertyValue('url'), 'https://baskovsky.ru/#example')
   assert.equal(eventData.getFirstPropertyValue('categories'), 'test')
+})
+
+test('RRULE rejects invalid tokens from untyped callers', () => {
+  const start = Temporal.Instant.from('2026-07-10T10:00Z')
+  for (const [part, value] of [['freq', 'NEVER'], ['wkst', 'XX'], ['byday', ['MO', 'XX']]] as const) {
+    const rrule = { freq: 'DAILY' as const, [part]: value }
+    assert.throws(() => new VEvent({ uid: 'tokens', start, rrule }), new RegExp(part.toUpperCase()))
+  }
+})
+
+test('RRULE keeps UNTIL when COUNT is omitted for zero or NaN', () => {
+  const start = Temporal.PlainDate.from('2026-07-01')
+  const until = start.add({ days: 5 })
+  for (const count of [0, NaN]) {
+    const event = new VEvent({ uid: 'until', start, rrule: { freq: 'DAILY', count, until } })
+    assert.ok(event.ics.includes('RRULE:FREQ=DAILY;UNTIL=20260706;WKST=MO\r\n'))
+  }
+})
+
+test('RRULE checks numeric bounds for scalars and every list item', () => {
+  const data = { uid: 'bounds', start: Temporal.Instant.from('2026-07-10T10:00Z') }
+  for (const part of ['count', 'interval']) {
+    const event = new VEvent({ ...data, rrule: { freq: 'DAILY', [part]: Number.MAX_SAFE_INTEGER } })
+    assert.ok(event.ics.includes(`${part.toUpperCase()}=${Number.MAX_SAFE_INTEGER}`))
+    for (const value of [0, NaN]) {
+      const omitted = new VEvent({ ...data, rrule: { freq: 'DAILY', [part]: value } })
+      assert.ok(omitted.ics.includes('RRULE:FREQ=DAILY;WKST=MO\r\n'))
+    }
+    for (const value of [-1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.throws(() => new VEvent({ ...data, rrule: { freq: 'DAILY', [part]: value } }), new RegExp(part.toUpperCase()))
+    }
+  }
+  for (const [part, min, max] of [
+    ['bymonth', 1, 12], ['bymonthday', -31, 31], ['byweekno', -53, 53],
+    ['byyearday', -366, 366], ['byhour', 0, 23], ['byminute', 0, 59],
+  ] as const) {
+    const create = (value: number | number[]) => new VEvent({ ...data, rrule: { freq: 'YEARLY', [part]: value } })
+    for (const value of [min - 1, max + 1, 1.5, NaN, Infinity, ...(min < 0 ? [0] : [])]) {
+      assert.throws(() => create(value), new RegExp(part.toUpperCase()))
+      assert.throws(() => create([min, value]), new RegExp(part.toUpperCase()))
+    }
+    assert.doesNotThrow(() => ICAL.parse(create([min, max]).ics))
+  }
+})
+
+test('RRULE checks frequency restrictions only for nonempty parts', () => {
+  const data = { uid: 'frequency', start: Temporal.Instant.from('2026-07-10T10:00Z') }
+  for (const freq of ['DAILY', 'WEEKLY', 'MONTHLY'] as const) {
+    for (const part of ['byweekno', 'byyearday', ...(freq === 'WEEKLY' ? ['bymonthday'] : [])]) {
+      for (const value of [1, [-1]]) {
+        assert.throws(() => new VEvent({ ...data, rrule: { freq, [part]: value } }), new RegExp(part.toUpperCase()))
+      }
+      assert.ok(!new VEvent({ ...data, rrule: { freq, [part]: [] } }).ics.includes(part.toUpperCase()))
+    }
+  }
 })
 
 test('RRULE omits empty BY parts and remains parseable', () => {
@@ -367,6 +443,8 @@ test('RFC 5545: 75 octets', () => {
 
 type AssertEvent<T extends Event> = T
 type Meeting = { uid: string; start: Temporal.Instant }
+type InstantToZonedEvent = AssertEvent<Meeting & { end: Temporal.ZonedDateTime }>
+type ZonedToInstantEvent = AssertEvent<{ uid: string; start: Temporal.ZonedDateTime; end: Temporal.Instant }>
 
 // @ts-expect-error A group event needs an organizer.
 type MissingOrganizer = AssertEvent<Meeting & { attendee: Address }>
@@ -812,7 +890,7 @@ test('event supports optional end and zero values', () => {
     uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T09:00:00Z'),
-  }), /end must be after start/)
+  }), /DTEND must be after DTSTART/)
 })
 
 test('ICalendar automatically adds unique VTIMEZONE blocks used by events', () => {
@@ -896,7 +974,7 @@ test('manual timezone observances serialize local DTSTART without Z or TZID', ()
 test('event rejects an end at or before start', () => {
   const start = Temporal.Instant.from('2026-09-30T10:00:00Z')
   for (const end of [start, start.subtract({ seconds: 1 })]) {
-    assert.throws(() => new VEvent({ uid: crypto.randomUUID(), start, end }), /end must be after start/)
+    assert.throws(() => new VEvent({ uid: crypto.randomUUID(), start, end }), /DTEND must be after DTSTART/)
   }
   assert.doesNotThrow(() => new VEvent({ uid: crypto.randomUUID(), start }))
   const event = new VEvent({ uid: crypto.randomUUID(), start: start.toZonedDateTimeISO('Europe/Moscow'), end: start.add({ hours: 1 }).toZonedDateTimeISO('America/New_York') })
@@ -1216,9 +1294,12 @@ test('PlainDate events use exclusive DATE boundaries and support a one-day defau
   assert.ok(!single.ics.includes('DTEND'))
   assert.deepEqual(single.timezones, [])
   for (const end of [start, start.subtract({ days: 1 })]) {
-    assert.throws(() => new VEvent({ uid: 'invalid', start, end }), /end must be after start/)
+    assert.throws(() => new VEvent({ uid: 'invalid', start, end }), /DTEND must be after DTSTART/)
   }
-  assert.throws(() => new VEvent({ uid: 'invalid', start, end: Temporal.Instant.from('2027-01-02T00:00Z') }), /both be dates/)
+  // @ts-expect-error A DATE start requires a DATE end.
+  assert.throws(() => new VEvent({ uid: 'invalid', start, end: Temporal.Instant.from('2027-01-02T00:00Z') }), /DTEND must have the same value type as DTSTART/)
+  // @ts-expect-error A DATE-TIME start cannot be paired with a DATE.
+  assert.throws(() => new VEvent({ uid: 'mixed', start: Temporal.Instant.from('2026-01-01T00:00Z'), end: start }), /same value type as DTSTART/)
 })
 
 test('Temporal events preserve elapsed time across spring and autumn DST', () => {
@@ -1327,6 +1408,61 @@ test('Temporal formatting uses ISO dates and truncates fractional seconds before
   assert.ok(event.ics.includes('DTEND:19700101T000000Z'))
 })
 
+test('recurring tasks and journals require DTSTART even when a task has DUE', () => {
+  const due = Temporal.PlainDate.from('2026-07-03')
+  const rrule = { freq: 'MONTHLY' as const }
+  // @ts-expect-error DUE cannot anchor a recurring task
+  assert.throws(() => new VTodo({ uid: 'task', due, rrule }), /RRULE requires DTSTART/)
+  // @ts-expect-error recurring journals require a start
+  assert.throws(() => new VJournal({ uid: 'entry', rrule }), /RRULE requires DTSTART/)
+  const task = new VTodo({ uid: 'task', due }).ics
+  assert.ok(task.includes('DUE;VALUE=DATE:20260703'))
+  assert.ok(!task.includes('DTSTART'))
+  assert.ok(!new VJournal({ uid: 'entry' }).ics.includes('DTSTART'))
+})
+
+test('task start and due must have matching types and remain ordered', () => {
+  const start = Temporal.PlainDate.from('2026-07-01')
+  const due = start.add({ days: 2 })
+  const task = new VTodo({ uid: 'task', start, due, rrule: { freq: 'MONTHLY' } })
+  assert.ok(task.ics.includes('DTSTART;VALUE=DATE:20260701\r\nDUE;VALUE=DATE:20260703'))
+  assert.throws(() => new VTodo({ uid: 'task', start, due: start }), /DUE must be after DTSTART/)
+  assert.throws(() => new VTodo({ uid: 'task', start: due, due: start }), /DUE must be after DTSTART/)
+  // @ts-expect-error A DATE start requires a DATE deadline.
+  assert.throws(() => new VTodo({ uid: 'task', start, due: Temporal.Instant.from('2026-07-03T09:00Z') }), /DUE must have the same value type as DTSTART/)
+  // @ts-expect-error A DATE-TIME start cannot be paired with a DATE.
+  assert.throws(() => new VTodo({ uid: 'mixed', start: Temporal.Instant.from('2026-01-01T00:00Z'), due: start }), /same value type as DTSTART/)
+})
+
+test('task UNTIL limits starts even when the first deadline is later', () => {
+  const start = Temporal.PlainDate.from('2026-07-01')
+  const due = start.add({ days: 2 })
+  const task = new VTodo({ uid: 'task', start, due, rrule: { freq: 'DAILY', until: start.add({ days: 1 }) } })
+  assert.ok(task.ics.includes('DUE;VALUE=DATE:20260703'))
+  assert.ok(task.ics.includes('RRULE:FREQ=DAILY;UNTIL=20260702'))
+})
+
+test('task timezones include either optional boundary independently', () => {
+  const date = Temporal.ZonedDateTime.from('2026-07-01T09:00[Europe/Berlin]')
+  assert.deepEqual(new VTodo({ uid: 'undated' }).timezones, [])
+  assert.deepEqual(new VTodo({ uid: 'start', start: date }).timezones, ['Europe/Berlin'])
+  assert.deepEqual(new VTodo({ uid: 'due', due: date }).timezones, ['Europe/Berlin'])
+})
+
+test('recurring task includes the start timezone independently of its UTC deadline', () => {
+  const calendar = new ICalendar()
+  const start = Temporal.ZonedDateTime.from('2026-07-01T09:00[Europe/Berlin]')
+  const due = Temporal.Instant.from('2026-07-01T10:00Z')
+  calendar.addTodo(new VTodo({ uid: 'task', start, due, rrule: { freq: 'DAILY', count: 2 } }))
+  const parsed = new ICAL.Component(ICAL.parse(calendar.ics))
+  assert.equal(parsed.getFirstSubcomponent('vtimezone')?.getFirstPropertyValue('tzid'), 'Europe/Berlin')
+  const task = parsed.getFirstSubcomponent('vtodo')!
+  assert.equal(task.getFirstProperty('dtstart')?.getParameter('tzid'), 'Europe/Berlin')
+  assert.equal(task.getFirstPropertyValue('dtstart')?.toString(), '2026-07-01T09:00:00')
+  assert.equal(task.getFirstPropertyValue('due')?.toString(), '2026-07-01T10:00:00Z')
+  assert.equal((task.getFirstPropertyValue('rrule') as ICAL.Recur).count, 2)
+})
+
 test('automatic timezone blocks include zoned todo, journal and availability boundaries', () => {
   const start = Temporal.Instant.from('2026-09-30T10:00Z').toZonedDateTimeISO('Europe/Berlin')
   const calendar = new ICalendar()
@@ -1343,7 +1479,8 @@ test('automatic timezone blocks include zoned todo, journal and availability bou
 test('moment boundaries must remain ordered at iCalendar second precision', () => {
   const start = Temporal.Instant.from('2026-09-30T10:00:00.1Z')
   const end = start.add({ milliseconds: 100 })
-  assert.throws(() => new VEvent({ uid: 'subseconds', start, end }), /end must be after start/)
+  assert.throws(() => new VEvent({ uid: 'subseconds', start, end }), /DTEND must be after DTSTART/)
+  assert.throws(() => new VTodo({ uid: 'subseconds', start, due: end }), /DUE must be after DTSTART/)
   assert.throws(() => new VFreeBusy({ freeBusy: [{ start, end }] }), /end must be after start/)
 })
 
@@ -1377,10 +1514,9 @@ test('first repeated local time keeps TZID and daily recurrences at the same loc
     } finally {
       ICAL.TimezoneService.remove(zone)
     }
-    for (const Component of [VAvailable, VJournal]) {
+    for (const Component of [VAvailable, VJournal, VTodo]) {
       assert.ok(new Component(inputs).ics.includes(`DTSTART;TZID=${zone}:`))
     }
-    assert.ok(new VTodo({ uid: inputs.uid, due: start, rrule: inputs.rrule }).ics.includes(`DUE;TZID=${zone}:`))
   }
 })
 
@@ -1398,10 +1534,9 @@ test('second repeated local time stays exact for single events and is rejected f
   const single = new VEvent({ uid: 'second-occurrence', start })
   assert.ok(single.ics.includes('DTSTART:20261025T013000Z'))
   assert.deepEqual(single.timezones, [])
-  for (const Component of [VEvent, VAvailable, VJournal]) {
+  for (const Component of [VEvent, VAvailable, VJournal, VTodo]) {
     assert.throws(() => new Component({ uid: 'second-occurrence', start, rrule: { freq: 'DAILY', count: 160 } }), /second occurrence/)
   }
-  assert.throws(() => new VTodo({ uid: 'second-occurrence', due: start, rrule: { freq: 'DAILY' } }), /second occurrence/)
   assert.ok(new VEvent({ uid: 'explicit-utc', start: start.toInstant(), rrule: { freq: 'DAILY', count: 3 } }).ics.includes('DTSTART:20261025T013000Z'))
 })
 
@@ -1435,12 +1570,12 @@ test('recurrence validation rejects incompatible UNTIL, conflicting limits and a
   const date = Temporal.PlainDate.from('2026-09-30')
   const instant = Temporal.Instant.from('2026-09-30T10:00Z')
   for (const Component of [VEvent, VJournal, VTodo]) {
-    assert.throws(() => new Component({ uid: 'invalid', start: date, due: date, rrule: { freq: 'DAILY', until: instant } }), /same value type/)
-    assert.throws(() => new Component({ uid: 'invalid', start: instant, due: instant, rrule: { freq: 'DAILY', until: date } }), /same value type/)
-    assert.throws(() => new Component({ uid: 'invalid', start: date, due: date, rrule: { freq: 'DAILY', count: 3, until: date } }), /COUNT and UNTIL/)
+    assert.throws(() => new Component({ uid: 'invalid', start: date, rrule: { freq: 'DAILY', until: instant } }), /same value type/)
+    assert.throws(() => new Component({ uid: 'invalid', start: instant, rrule: { freq: 'DAILY', until: date } }), /same value type/)
+    assert.throws(() => new Component({ uid: 'invalid', start: date, rrule: { freq: 'DAILY', count: 3, until: date } }), /COUNT and UNTIL/)
     for (const part of ['byhour', 'byminute'] as const) {
       for (const value of [0, 9, [0], [9, 12]]) {
-        assert.throws(() => new Component({ uid: 'invalid', start: date, due: date, rrule: { freq: 'DAILY', [part]: value } }), /must not be used with Temporal.PlainDate/)
+        assert.throws(() => new Component({ uid: 'invalid', start: date, rrule: { freq: 'DAILY', [part]: value } }), /must not be used with Temporal.PlainDate/)
       }
     }
   }
@@ -1452,7 +1587,7 @@ test('PlainDate recurrence omits empty hour and minute parts', () => {
   const date = Temporal.PlainDate.from('2026-09-30')
   for (const Component of [VEvent, VJournal, VTodo]) {
     const component = new Component({
-      uid: 'all-day-empty-parts', start: date, due: date,
+      uid: 'all-day-empty-parts', start: date,
       rrule: { freq: 'DAILY', count: 3, byhour: [], byminute: [] },
     })
     const parsed = new ICAL.Component(ICAL.parse(component.ics))
@@ -1470,7 +1605,7 @@ test('timed recurrence keeps scalar and array hour and minute parts', () => {
     for (const Component of [VEvent, VJournal, VTodo]) {
       for (const value of [0, [0, 9]]) {
         const component = new Component({
-          uid: 'timed-time-parts', start, due: start,
+          uid: 'timed-time-parts', start,
           rrule: { freq: 'DAILY', byhour: value, byminute: value },
         })
         const rule = new ICAL.Component(ICAL.parse(component.ics)).getFirstPropertyValue('rrule') as ICAL.Recur

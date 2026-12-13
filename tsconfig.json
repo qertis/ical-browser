@@ -2,6 +2,7 @@
   "compilerOptions": {
     "declaration": true,
     "moduleResolution": "bundler",
+    "rewriteRelativeImportExtensions": true,
     "strict": true,
     "types": ["node"],
     "skipLibCheck": true,
