@@ -10,7 +10,7 @@ export type RelatedTo = {
   reltype: RelType
 }
 
-export type Address = {
+export type Address = string | {
   name: string
   uri: string
 }
@@ -40,6 +40,16 @@ export type Klass = 'PUBLIC' | 'PRIVATE' | 'CONFIDENTIAL'
 
 export type Transp = 'TRANSPARENT' | 'OPAQUE'
 
+type Seconds = `${number}S`
+type Minutes = `${number}M${'' | Seconds}`
+type Hours = `${number}H${'' | Minutes}`
+type Time = `T${Hours | Minutes | Seconds}`
+
+export type Duration =
+  | `P${number}W`
+  | `P${number}D${'' | Time}`
+  | `P${Time}`
+
 export type FreeBusyType = 'FREE' | 'BUSY' | 'BUSY-TENTATIVE' | 'BUSY-UNAVAILABLE'
 
 export type BusyType = 'BUSY' | 'BUSY-UNAVAILABLE' | 'BUSY-TENTATIVE'
@@ -51,13 +61,13 @@ export interface Availability {
   stamp?: Temporal.Instant
   start?: CalendarMoment
   end?: CalendarMoment
-  duration?: string
+  duration?: Duration
   busyType?: BusyType
   klass?: Klass
   created?: Temporal.Instant
   lastModified?: Temporal.Instant
   location?: string
-  organizer?: string | Address | Address[]
+  organizer?: Address
   priority?: number
   sequence?: number
   summary?: string
@@ -72,7 +82,7 @@ export interface Available {
   stamp?: Temporal.Instant
   start: CalendarMoment
   end?: CalendarMoment
-  duration?: string
+  duration?: Duration
   created?: Temporal.Instant
   description?: string
   lastModified?: Temporal.Instant
@@ -86,21 +96,21 @@ export interface Available {
   xProps?: { [xKey: string]: string }
 }
 
-export interface FreeBusyPeriod {
+export type FreeBusyPeriod = {
   start: CalendarMoment
-  end?: CalendarMoment
-  // Must be an iCalendar duration string, for example PT1H or P1D.
-  duration?: string
   type?: FreeBusyType
-}
+} & (
+  | { end: CalendarMoment; duration?: never }
+  | { end?: never; duration: Duration }
+)
 
 export interface FreeBusy {
   uid?: string
   stamp?: Temporal.Instant
   start?: CalendarMoment
   end?: CalendarMoment
-  organizer?: string | Address | Address[]
-  attendee?: string | Address | Address[]
+  organizer?: Address
+  attendee?: Address | Address[]
   contact?: string | string[]
   comment?: string | string[]
   url?: URL | string
@@ -108,7 +118,7 @@ export interface FreeBusy {
   xProps?: { [xKey: string]: string }
 }
 
-export interface Event {
+interface EventBase {
   uid: string
   relatedTo?: RelatedTo | RelatedTo[]
   location?: string
@@ -121,8 +131,6 @@ export interface Event {
   startTz?: never
   endTz?: never
   attach?: string | string[]
-  organizer?: string | Address | Address[]
-  attendee?: string | Address | Address[]
   url?: URL
   status?: EventStatus
   categories?: string[]
@@ -136,6 +144,18 @@ export interface Event {
   lastModified?: Temporal.Instant
   [xKey: `X-${string}` | `x-${string}`]: unknown
 }
+
+type PersonalEvent = {
+  organizer?: never
+  attendee?: never
+}
+
+type GroupEvent = {
+  organizer: Address
+  attendee: Address | Address[]
+}
+
+export type Event = EventBase & (PersonalEvent | GroupEvent)
 
 export type TodoStatus = 'NEEDS-ACTION' | 'COMPLETED' | 'IN-PROCESS' | 'CANCELLED'
 
@@ -170,9 +190,9 @@ export interface Alarm {
   trigger: string
   description?: string
   summary?: string
-  attendee?: string | Address | Address[]
+  attendee?: Address | Address[]
   attach?: string | string[]
-  duration?: string
+  duration?: Duration
   repeat?: number
   xProps?: { [xKey: string]: string }
 }

@@ -1,7 +1,7 @@
 import { extension } from 'mime-types'
 import { tzlib_get_ical_block } from 'timezones-ical-library'
 import { isSecondOccurrence, validateRule } from './validate-rule.js'
-import type { CalendarDate, CalendarMoment, RelatedTo, Address, Event, Todo, Journal, Alarm, Timezone, Rule, Klass, Transp, Method, Calscale, FreeBusy, FreeBusyPeriod, FreeBusyType, Availability, Available, BusyType, DateListPropertyName } from './types.js'
+import type { CalendarDate, CalendarMoment, RelatedTo, Address, Duration, Event, Todo, Journal, Alarm, Timezone, Rule, Klass, Transp, Method, Calscale, FreeBusy, FreeBusyPeriod, FreeBusyType, Availability, Available, BusyType, DateListPropertyName } from './types.js'
 
 export type {
   CalendarDate,
@@ -14,6 +14,7 @@ export type {
   BusyType,
   Calscale,
   DateListPropertyName,
+  Duration,
   Event,
   EventStatus,
   FreeBusy,
@@ -603,7 +604,7 @@ export class VEvent extends VBase implements ICalendarComponent {
 export class VAvailable extends VBase implements ICalendarComponent {
   #start: CalendarMoment
   #end?: CalendarMoment
-  #duration?: string
+  #duration?: Duration
   #created?: Temporal.Instant
   #description?: string
   #lastModified?: Temporal.Instant
@@ -745,13 +746,13 @@ export class VAvailable extends VBase implements ICalendarComponent {
 export class VAvailability extends VBase implements ICalendarComponent {
   #start?: CalendarMoment
   #end?: CalendarMoment
-  #duration?: string
+  #duration?: Duration
   #busyType?: BusyType
   #klass?: Klass
   #created?: Temporal.Instant
   #lastModified?: Temporal.Instant
   #location?: string
-  #organizer?: string | Address | Address[]
+  #organizer?: Address
   #priority?: number
   #sequence?: number
   #summary?: string
@@ -923,8 +924,8 @@ export class VAvailability extends VBase implements ICalendarComponent {
 export class VFreeBusy extends VBase implements IBase {
   #start?: CalendarMoment
   #end?: CalendarMoment
-  #organizer?: string | Address | Address[]
-  #attendee?: string | Address | Address[]
+  #organizer?: Address
+  #attendee?: Address | Address[]
   #contact?: string | string[]
   #comment?: string | string[]
   #url?: URL | string
@@ -1233,8 +1234,8 @@ export class VAlarm implements IBase {
   #description?: string
   #summary?: string
   #attach?: string | string[]
-  #attendee?: string | Address | Address[]
-  #duration?: string
+  #attendee?: Address | Address[]
+  #duration?: Duration
   #repeat?: number
   #xProps?: { [xKey: string]: string } = {}
 
