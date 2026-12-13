@@ -266,57 +266,49 @@ function parameterValue(value: string) {
   return /[,:;]/.test(encoded) ? `"${encoded}"` : encoded
 }
 
-function createOrganizer(organizer: string | Address | Address[]) {
-  let str = ''
-  if (Array.isArray(organizer)) {
-    // todo - поддержать множество организаторов
-    for (const address of organizer) {
-      let org = 'ORGANIZER;'
-      org += 'CN=' + parameterValue(address.name)
-      if (address.uri) {
-        org += `:${createAddressUri(address.uri)}`
-      }
-      str += folding(org) + BR
-    }
-  } else if (typeof organizer === 'object') {
-    let org = 'ORGANIZER;'
-    org += 'CN=' + parameterValue(organizer.name)
-    if (organizer.uri) {
-      org += `:${createAddressUri(organizer.uri)}`
-    }
-    str += folding(org)
-  } else {
-    str += `ORGANIZER:${organizer}`
+function getAddressParts(address: Address) {
+  if (typeof address !== 'string') {
+    return address
   }
-
-  return str
+  if (address.startsWith('CN=')) {
+    const [name, ...uriParts] = address.slice(3).split(':')
+    return { name, uri: name ? uriParts.join(':') : '' }
+  }
+  return { name: '', uri: address }
 }
 
-function createAttendee(attendee: string | Address | Address[]) {
-  let str = ''
-  if (Array.isArray(attendee)) {
-    for (const address of attendee) {
-      let org = 'ATTENDEE;'
-      org += 'CN=' + parameterValue(address.name)
-      if (address.uri) {
-        org += `:${createAddressUri(address.uri)}`
-      }
-      str += folding(org) + BR
-    }
-  } else if (typeof attendee === 'object') {
-    let org = 'ATTENDEE;'
-    org += 'CN=' + parameterValue(attendee.name)
-    if (attendee.uri) {
-      org += `:${createAddressUri(attendee.uri)}`
-    }
-    str += folding(org)
-  } else {
-    str += attendee.includes(':') && !attendee.startsWith('mailto:')
-      ? `ATTENDEE;${attendee}`
-      : `ATTENDEE:${attendee}`
+function validateAddress(address: Address): boolean {
+  const raw = typeof address === 'string' ? address : address?.uri
+  if (typeof raw !== 'string' || raw.includes('\r') || raw.includes('\n')) {
+    return false
   }
+  const { uri } = getAddressParts(address)
+  return URL.canParse(uri) || (uri.includes('@') && !uri.includes(':'))
+}
 
-  return str
+function validateOrganizer(organizer: Address): boolean {
+  if (typeof organizer !== 'string' && (Array.isArray(organizer) || typeof organizer?.name !== 'string')) {
+    return false
+  }
+  return validateAddress(organizer)
+}
+
+function validateAttendees(attendee: Address | Address[]): boolean {
+  return Array.isArray(attendee) ? attendee.every(validateAddress) : validateAddress(attendee)
+}
+
+function createAddress(address: Address) {
+  const { name, uri } = getAddressParts(address)
+  const value = uri.includes(':') ? uri : createAddressUri(uri)
+  return name ? `;CN=${parameterValue(name)}:${value}` : ':' + value
+}
+
+function createOrganizer(organizer: Address) {
+  return 'ORGANIZER' + createAddress(organizer)
+}
+
+function createAttendee(address: Address) {
+  return 'ATTENDEE' + createAddress(address)
 }
 
 function createUri(url: URL) {
@@ -404,8 +396,8 @@ export class VEvent extends VBase implements ICalendarComponent {
   #status?: string
   #categories?: string[]
   #priority?: number
-  #organizer?: string | Address | Address[]
-  #attendee?: string | Address | Address[]
+  #organizer?: Address
+  #attendee?: Address | Address[]
   #attach?: string | string[]
   #url?: URL
   #klass?: Klass
@@ -476,9 +468,15 @@ export class VEvent extends VBase implements ICalendarComponent {
       this.#priority = priority
     }
     if (organizer) {
+      if (!validateOrganizer(organizer)) {
+        throw new TypeError('expected a valid calendar address for a single organizer')
+      }
       this.#organizer = organizer
     }
     if (attendee) {
+      if (!validateAttendees(attendee)) {
+        throw new TypeError('expected a valid calendar address')
+      }
       this.#attendee = attendee
     }
     if (attach) {
@@ -555,10 +553,13 @@ export class VEvent extends VBase implements ICalendarComponent {
       temp.push(`PRIORITY:${this.#priority}`)
     }
     if (this.#organizer) {
-      temp.push(createOrganizer(this.#organizer))
+      temp.push(folding(createOrganizer(this.#organizer)))
     }
     if (this.#attendee) {
-      temp.push(createAttendee(this.#attendee))
+      const attendees = Array.isArray(this.#attendee) ? this.#attendee : [this.#attendee]
+      for (const attendee of attendees) {
+        temp.push(folding(createAttendee(attendee)))
+      }
     }
     if (this.#attach) {
       if (Array.isArray(this.#attach)) {
@@ -822,6 +823,9 @@ export class VAvailability extends VBase implements ICalendarComponent {
       this.#location = location
     }
     if (organizer) {
+      if (!validateOrganizer(organizer)) {
+        throw new TypeError('expected a valid calendar address for a single organizer')
+      }
       this.#organizer = organizer
     }
     if (typeof priority === 'number') {
@@ -892,7 +896,7 @@ export class VAvailability extends VBase implements ICalendarComponent {
       temp.push(folding(`LOCATION:${escapeText(this.#location)}`))
     }
     if (this.#organizer) {
-      temp.push(createOrganizer(this.#organizer))
+      temp.push(folding(createOrganizer(this.#organizer)))
     }
     if (typeof this.#priority === 'number') {
       temp.push(`PRIORITY:${this.#priority}`)
@@ -966,9 +970,15 @@ export class VFreeBusy extends VBase implements IBase {
       this.#end = end
     }
     if (organizer) {
+      if (!validateOrganizer(organizer)) {
+        throw new TypeError('expected a valid calendar address for a single organizer')
+      }
       this.#organizer = organizer
     }
     if (attendee) {
+      if (!validateAttendees(attendee)) {
+        throw new TypeError('expected a valid calendar address')
+      }
       this.#attendee = attendee
     }
     if (contact) {
@@ -1000,12 +1010,6 @@ export class VFreeBusy extends VBase implements IBase {
     validateFreeBusyType(period.type)
   }
 
-  #pushAddress(temp: string[], value: string) {
-    for (const line of value.split(BR).filter(Boolean)) {
-      temp.push(folding(line))
-    }
-  }
-
   #pushText(temp: string[], name: string, value: string | string[]) {
     const values = Array.isArray(value) ? value : [value]
     for (const item of values) {
@@ -1033,10 +1037,13 @@ export class VFreeBusy extends VBase implements IBase {
       temp.push(`DTEND${dateTimeProperty(asInstant(this.#end))}`)
     }
     if (this.#organizer) {
-      this.#pushAddress(temp, createOrganizer(this.#organizer))
+      temp.push(folding(createOrganizer(this.#organizer)))
     }
     if (this.#attendee) {
-      this.#pushAddress(temp, createAttendee(this.#attendee))
+      const attendees = Array.isArray(this.#attendee) ? this.#attendee : [this.#attendee]
+      for (const attendee of attendees) {
+        temp.push(folding(createAttendee(attendee)))
+      }
     }
     if (this.#contact) {
       this.#pushText(temp, 'CONTACT', this.#contact)
@@ -1312,6 +1319,9 @@ export class VAlarm implements IBase {
       this.#attach = attach
     }
     if (attendee) {
+      if (!validateAttendees(attendee)) {
+        throw new TypeError('expected a valid calendar address')
+      }
       this.#attendee = attendee
     }
     if (duration) {
@@ -1342,12 +1352,9 @@ export class VAlarm implements IBase {
       temp.push(folding(`SUMMARY:${escapeText(this.#summary)}`))
     }
     if (this.#attendee) {
-      if (Array.isArray(this.#attendee)) {
-        for (const attendee of this.#attendee) {
-          temp.push(createAttendee(attendee))
-        }
-      } else {
-        temp.push(createAttendee(this.#attendee))
+      const attendees = Array.isArray(this.#attendee) ? this.#attendee : [this.#attendee]
+      for (const attendee of attendees) {
+        temp.push(folding(createAttendee(attendee)))
       }
     }
     if (this.#attach) {

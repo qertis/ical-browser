@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import ICAL from 'ical.js'
-import type { RelatedTo, RelType } from '../lib/index'
+import type { Address, Duration, Event, RelatedTo, RelType } from '../lib/index'
 import {
   VTodo,
   VEvent,
@@ -153,7 +153,7 @@ test('icalendar', () => {
   assert.ok(event.includes('CLASS:CONFIDENTIAL'))
   assert.ok(event.includes('TRANSP:TRANSPARENT'))
   assert.ok(event.includes('SEQUENCE:1'))
-  assert.ok(event.includes('ORGANIZER:CN=Jane Doe:mailto:no-reply@example.com'))
+  assert.ok(event.includes('ORGANIZER;CN=Jane Doe:mailto:no-reply@example.com'))
   assert.ok(event.includes('ATTENDEE;CN=John Smith:mailto:john.smith@example.com'))
   assert.ok(event.includes('ATTENDEE;CN=Ann Brown:mailto:ann.brown@example.com'))
   assert.ok(!event.includes('ORGANIZER;CN=John Smith:mailto:john.smith@example.com'))
@@ -210,6 +210,7 @@ test('icalendar', () => {
 
   const comp = new ICAL.Component(icalData)
   const eventData = comp.getFirstSubcomponent('vevent')
+  assert.ok(eventData)
   assert.equal(eventData.getFirstPropertyValue('url'), 'https://baskovsky.ru/#example')
   assert.equal(eventData.getFirstPropertyValue('categories'), 'test')
 })
@@ -300,6 +301,7 @@ test('RFC 5545: 75 octets', () => {
 
   const asciiSummary = 'A'.repeat(80)
   const eventAscii = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     summary: asciiSummary,
@@ -308,6 +310,7 @@ test('RFC 5545: 75 octets', () => {
 
   const cyrillicSummary = 'Событие'.repeat(10)
   const eventCyrillic = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     summary: cyrillicSummary,
@@ -318,6 +321,7 @@ test('RFC 5545: 75 octets', () => {
   const longDescription = 'Дорогие коллеги!\\nМы рады сообщить о запуске новой инициативы – Random, ' +
     'которая состоится 10 ноября.\\nЭто отличный способ познакомиться и пообщаться с коллегами.'
   const eventWithDesc = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     summary: 'Test',
@@ -331,21 +335,25 @@ test('RFC 5545: 75 octets', () => {
   assert.ok(Array.isArray(parsedData), 'ical.js parse result must be an array')
   const parsedComp = new ICAL.Component(parsedData)
   const parsedEvent = parsedComp.getFirstSubcomponent('vevent')
-  assert.ok(parsedEvent.getFirstPropertyValue('description').includes('коллеги'), 'description value must be preserved after fold/unfold')
+  const description = parsedEvent?.getFirstPropertyValue('description')
+  assert.ok(typeof description === 'string' && description.includes('коллеги'), 'description value must be preserved after fold/unfold')
 
   const todoWithLongSummary = new VTodo({
+    uid: crypto.randomUUID(),
     summary: 'Задача: '.repeat(10) + 'завершить',
     description: 'Подробное описание задачи: '.repeat(5),
   })
   assertMaxLineLength(todoWithLongSummary.ics, 'VTodo Cyrillic summary+description')
 
   const journalWithLongSummary = new VJournal({
+    uid: crypto.randomUUID(),
     summary: 'Запись журнала о важном событии которое произошло сегодня утром после долгого ожидания',
     description: 'Подробности: сегодня состоялось очень важное событие\\, которое изменит наш рабочий процесс навсегда.',
   })
   assertMaxLineLength(journalWithLongSummary.ics, 'VJournal Cyrillic summary+description')
 
   const shortEvent = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     summary: 'Short',
@@ -357,17 +365,61 @@ test('RFC 5545: 75 octets', () => {
   assert.equal(summaryLine, 'SUMMARY:Short', 'Short summary must not be folded')
 })
 
-test('attendee supports string and address list', () => {
-  const eventWithStringAttendee = new VEvent({
+type AssertEvent<T extends Event> = T
+type Meeting = { uid: string; start: Temporal.Instant }
+
+// @ts-expect-error A group event needs an organizer.
+type MissingOrganizer = AssertEvent<Meeting & { attendee: Address }>
+// @ts-expect-error A group event needs an attendee.
+type MissingAttendee = AssertEvent<Meeting & { organizer: Address }>
+// @ts-expect-error Only one organizer is allowed.
+type MultipleOrganizers = AssertEvent<Meeting & { organizer: Address[]; attendee: Address }>
+
+for (const Component of [VEvent, VFreeBusy, VAvailability]) {
+  test(`${Component.name} accepts only one organizer`, () => {
+    const start = Temporal.Instant.from('2024-06-01T09:00:00Z')
+    const data = { uid: 'meeting@example.com', start, attendee: { name: 'John', uri: 'john@example.com' }, freeBusy: [{ start, duration: 'PT1H' as const }] }
+    const address = { name: 'Jane Doe', uri: 'jane@example.com' }
+    const urn = 'urn:uuid:12345678-1234-4234-8234-123456789abc'
+    for (const uri of ['mailto:jane@example.com', 'jane@example.com', 'https://example.com/jane', urn]) {
+      const { ics } = new Component({ ...data, organizer: { ...address, uri } })
+      const parsed = new ICAL.Component(ICAL.parse(ics))
+      const properties = parsed.getAllProperties('organizer')
+      assert.equal(properties.length, 1)
+      assert.equal(properties[0].getFirstValue(), uri === 'jane@example.com' ? 'mailto:jane@example.com' : uri)
+      assert.equal(properties[0].getParameter('cn'), address.name)
+    }
+    const short = new Component({ ...data, organizer: 'mailto:user@example.com', attendee: 'mailto:john@example.com' })
+    assert.ok(short.ics.includes('ORGANIZER:mailto:user@example.com\r\n'))
+    for (const organizer of [[], [address], [address, address]]) {
+      // @ts-expect-error JavaScript callers can still pass arrays.
+      assert.throws(() => new Component({ ...data, organizer }), /expected a valid calendar address for a single organizer/)
+    }
+    const injected = 'mailto:a@example.com\r\nORGANIZER:mailto:b@example.com'
+    assert.throws(() => new Component({ ...data, organizer: injected }), /valid calendar address/)
+    for (const organizer of ['CN=Jane', 'CN=:mailto:jane@example.com', 'CN=Jane:' + injected]) {
+      assert.throws(() => new Component({ ...data, organizer }), /valid calendar address/)
+    }
+    for (const uri of ['', injected, 'CN=Jane:mailto:jane@example.com']) {
+      assert.throws(() => new Component({ ...data, organizer: { ...address, uri } }), /valid calendar address/)
+    }
+  })
+}
+
+test('group events support one attendee or an address list', () => {
+  const organizer = { name: 'Jane Doe', uri: 'jane@example.com' }
+  const eventWithAttendee = new VEvent({
+    uid: 'one@example.com',
+    organizer,
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
-    end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     attendee: 'CN=John Smith:mailto:john.smith@example.com',
   })
 
-  assert.ok(eventWithStringAttendee.ics.includes('ATTENDEE;CN=John Smith:mailto:john.smith@example.com'))
-  assert.ok(!eventWithStringAttendee.ics.includes('ORGANIZER:CN=John Smith:mailto:john.smith@example.com'))
+  assert.ok(eventWithAttendee.ics.includes('ATTENDEE;CN=John Smith:mailto:john.smith@example.com'))
 
   const eventWithAddressListAttendee = new VEvent({
+    uid: 'many@example.com',
+    organizer,
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     attendee: [{
@@ -376,9 +428,10 @@ test('attendee supports string and address list', () => {
     }, {
       name: 'Ann Brown',
       uri: 'mailto:ann.brown@example.com',
-    }],
+    }, 'mailto:third@example.com'],
   })
 
+  assert.ok(eventWithAddressListAttendee.ics.includes('ATTENDEE:mailto:third@example.com\r\n'))
   assert.ok(eventWithAddressListAttendee.ics.includes('ATTENDEE;CN=John Smith:mailto:john.smith@example.com'))
   assert.ok(eventWithAddressListAttendee.ics.includes('ATTENDEE;CN=Ann Brown:mailto:ann.brown@example.com'))
   assert.ok(!eventWithAddressListAttendee.ics.includes('ORGANIZER;CN=John Smith:mailto:john.smith@example.com'))
@@ -535,6 +588,7 @@ test('ICalendar integrates VAVAILABILITY', () => {
     end: Temporal.Instant.from('2026-07-06T17:00:00Z'),
   }))
   const event = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2026-07-06T18:00:00Z'),
     end: Temporal.Instant.from('2026-07-06T19:00:00Z'),
   })
@@ -633,6 +687,20 @@ test('VFreeBusy supports all FBTYPE values', () => {
   }
 })
 
+type AssertDuration<T extends Duration> = T
+// @ts-expect-error Years are not supported.
+type YearDuration = AssertDuration<'P1Y'>
+// @ts-expect-error Weeks cannot be combined with days.
+type MixedWeeks = AssertDuration<'P1W2D'>
+
+test('VFreeBusy serializes iCalendar durations', () => {
+  const start = Temporal.Instant.from('2025-02-01T09:00:00Z')
+  for (const duration of ['PT1H', 'PT30M', 'PT15S', 'P1D', 'P1DT2H30M15S', 'P2W'] as const) {
+    const component = new VFreeBusy({ freeBusy: [{ start, duration }] })
+    assert.ok(component.ics.includes(`FREEBUSY:20250201T090000Z/${duration}`))
+  }
+})
+
 test('VFreeBusy validates invalid input', () => {
   const validPeriod = {
     start: Temporal.Instant.from('2025-02-01T09:00:00Z'),
@@ -646,7 +714,9 @@ test('VFreeBusy validates invalid input', () => {
     end: Temporal.Instant.from('2025-02-01T00:00:00Z'),
     freeBusy: [validPeriod],
   }), /end must be after start/)
+  // @ts-expect-error A period needs an end or duration.
   assert.throws(() => new VFreeBusy({ freeBusy: [{ start: Temporal.Now.instant() }] }), /freeBusy period must include either end or duration/)
+  // @ts-expect-error A period cannot have both end and duration.
   assert.throws(() => new VFreeBusy({ freeBusy: [{ ...validPeriod, duration: 'PT1H' }] }), /freeBusy period must not include both end and duration/)
   assert.throws(() => new VFreeBusy({
     freeBusy: [{
@@ -693,11 +763,12 @@ test('ICalendar integrates VFREEBUSY as a top-level component', () => {
     }],
   })
   const event = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2025-02-01T09:00:00Z'),
     end: Temporal.Instant.from('2025-02-01T10:00:00Z'),
   })
-  const todo = new VTodo({ summary: 'Task' })
-  const journal = new VJournal({ summary: 'Journal' })
+  const todo = new VTodo({ uid: crypto.randomUUID(), summary: 'Task' })
+  const journal = new VJournal({ uid: crypto.randomUUID(), summary: 'Journal' })
   const calendar = new ICalendar({ id: '-//example.com//ical-browser//EN' })
 
   calendar.addTimezone(timezone)
@@ -726,6 +797,7 @@ test('ICalendar integrates VFREEBUSY as a top-level component', () => {
 
 test('event supports optional end and zero values', () => {
   const event = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     priority: 0,
     sequence: 0,
@@ -737,6 +809,7 @@ test('event supports optional end and zero values', () => {
   assert.ok(event.ics.includes('SEQUENCE:0'))
 
   assert.throws(() => new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T09:00:00Z'),
   }), /end must be after start/)
@@ -745,11 +818,13 @@ test('event supports optional end and zero values', () => {
 test('ICalendar automatically adds unique VTIMEZONE blocks used by events', () => {
   const calendar = new ICalendar()
   calendar.addEvent(new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2026-07-10T10:00:00Z').toZonedDateTimeISO('Europe/Moscow'),
     end: Temporal.Instant.from('2026-07-10T11:00:00Z').toZonedDateTimeISO('Europe/Moscow'),
     location: 'America/New_York',
   }))
   calendar.addEvent(new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2026-07-11T10:00:00Z').toZonedDateTimeISO('Europe/Moscow'),
     end: Temporal.Instant.from('2026-07-11T11:00:00Z').toZonedDateTimeISO('America/New_York'),
   }))
@@ -763,6 +838,7 @@ test('ICalendar automatically adds unique VTIMEZONE blocks used by events', () =
 
 test('event converts absolute dates to the selected IANA timezone', () => {
   const event = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-07-31T11:00:00Z').toZonedDateTimeISO('Europe/Moscow'),
     end: Temporal.Instant.from('2024-07-31T12:00:00Z').toZonedDateTimeISO('Europe/Moscow'),
   })
@@ -773,6 +849,7 @@ test('event converts absolute dates to the selected IANA timezone', () => {
 
 test('event keeps UTC serialization when no timezone is selected', () => {
   const event = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-07-31T11:00:00Z'),
     end: Temporal.Instant.from('2024-07-31T12:00:00Z'),
   })
@@ -792,6 +869,7 @@ test('manual VTimezone takes priority over the automatic block', () => {
   const calendar = new ICalendar()
   calendar.addTimezone(timezone)
   calendar.addEvent(new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2026-07-10T10:00:00Z').toZonedDateTimeISO('Europe/Moscow'),
   }))
 
@@ -818,10 +896,10 @@ test('manual timezone observances serialize local DTSTART without Z or TZID', ()
 test('event rejects an end at or before start', () => {
   const start = Temporal.Instant.from('2026-09-30T10:00:00Z')
   for (const end of [start, start.subtract({ seconds: 1 })]) {
-    assert.throws(() => new VEvent({ start, end }), /end must be after start/)
+    assert.throws(() => new VEvent({ uid: crypto.randomUUID(), start, end }), /end must be after start/)
   }
-  assert.doesNotThrow(() => new VEvent({ start }))
-  const event = new VEvent({ start: start.toZonedDateTimeISO('Europe/Moscow'), end: start.add({ hours: 1 }).toZonedDateTimeISO('America/New_York') })
+  assert.doesNotThrow(() => new VEvent({ uid: crypto.randomUUID(), start }))
+  const event = new VEvent({ uid: crypto.randomUUID(), start: start.toZonedDateTimeISO('Europe/Moscow'), end: start.add({ hours: 1 }).toZonedDateTimeISO('America/New_York') })
   const parsed = new ICAL.Component(ICAL.parse(event.ics))
   assert.ok(parsed.getFirstProperty('dtstart'))
   assert.ok(parsed.getFirstProperty('dtend'))
@@ -830,6 +908,7 @@ test('event rejects an end at or before start', () => {
 test('event location does not add a VTIMEZONE block', () => {
   const calendar = new ICalendar()
   calendar.addEvent(new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2026-07-10T10:00:00Z'),
     location: 'Europe/Moscow',
   }))
@@ -842,7 +921,7 @@ test('address names preserve parameter delimiters, quotes, carets and newlines',
   for (const name of names) {
     const address = { name, uri: 'jane@example.com' }
     for (const value of [address, [address]]) {
-      const event = new VEvent({ start: Temporal.Instant.from('2026-09-30T10:00:00Z'), attendee: value, organizer: value })
+      const event = new VEvent({ uid: crypto.randomUUID(), start: Temporal.Instant.from('2026-09-30T10:00:00Z'), attendee: value, organizer: address })
       const parsed = new ICAL.Component(ICAL.parse(event.ics))
       for (const property of ['attendee', 'organizer']) {
         const properties = parsed.getAllProperties(property)
@@ -860,6 +939,7 @@ test('address names preserve parameter delimiters, quotes, carets and newlines',
 
 test('text values are escaped', () => {
   const event = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     summary: 'Meeting, planning; Q\\A',
@@ -877,7 +957,7 @@ test('text values are escaped', () => {
 test('TEXT serialization preserves literal backslash sequences', () => {
   const text = String.raw`a\,b\;c\nd\Ne\\f C:\new\notes` + '\nnext'
   for (const Component of [VEvent, VTodo, VJournal]) {
-    const component = new Component({ start: Temporal.Instant.from('2026-09-30T10:00:00Z'), summary: text, description: text })
+    const component = new Component({ uid: crypto.randomUUID(), start: Temporal.Instant.from('2026-09-30T10:00:00Z'), summary: text, description: text })
     const parsed = new ICAL.Component(ICAL.parse(component.ics))
     assert.equal(parsed.getFirstPropertyValue('summary'), text)
     assert.equal(parsed.getFirstPropertyValue('description'), text)
@@ -886,6 +966,7 @@ test('TEXT serialization preserves literal backslash sequences', () => {
 
 test('attachments support data urls and uri values', () => {
   const eventWithDataUrl = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     attach: 'data:text/plain;base64,SGVsbG8=',
@@ -896,6 +977,7 @@ test('attachments support data urls and uri values', () => {
   assert.ok(eventWithDataUrl.ics.includes(':SGVsbG8='))
 
   const eventWithUppercaseBase64DataUrl = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     attach: 'data:text/plain;BASE64,SGVsbG8=',
@@ -904,6 +986,7 @@ test('attachments support data urls and uri values', () => {
   assert.ok(eventWithUppercaseBase64DataUrl.ics.includes(';ENCODING=BASE64;VALUE=BINARY'))
 
   const eventWithUri = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2024-06-01T09:00:00Z'),
     end: Temporal.Instant.from('2024-06-01T10:00:00Z'),
     attach: 'https://example.com/file.txt',
@@ -915,6 +998,7 @@ test('attachments support data urls and uri values', () => {
 test('RFC 5545: text newlines are escaped', () => {
   const description = 'Qweqweqwe\r\nqwe\nqwe\rqwe'
   const event = new VEvent({
+    uid: crypto.randomUUID(),
     start: Temporal.Instant.from('2026-06-12T14:35:00Z'),
     end: Temporal.Instant.from('2026-06-12T15:05:00Z'),
     summary: '222',
@@ -928,7 +1012,7 @@ test('RFC 5545: text newlines are escaped', () => {
 
   const parsed = new ICAL.Component(ICAL.parse(calendar.ics))
   const parsedEvent = parsed.getFirstSubcomponent('vevent')
-  assert.equal(parsedEvent.getFirstPropertyValue('description'), 'Qweqweqwe\nqwe\nqwe\nqwe')
+  assert.equal(parsedEvent?.getFirstPropertyValue('description'), 'Qweqweqwe\nqwe\nqwe\nqwe')
 })
 
 test('VALARM validates', () => {
@@ -1158,7 +1242,7 @@ test('Temporal events preserve elapsed time across spring and autumn DST', () =>
   calendar.addEvent(autumn)
   const parsed = new ICAL.Component(ICAL.parse(calendar.ics))
   const timezone = new ICAL.Timezone({ component: parsed.getFirstSubcomponent('vtimezone')! })
-  ICAL.TimezoneService.register(zone, timezone)
+  ICAL.TimezoneService.register(timezone, zone)
   try {
     for (const event of parsed.getAllSubcomponents('vevent')) {
       const start = event.getFirstPropertyValue('dtstart') as ICAL.Time
@@ -1232,12 +1316,12 @@ test('Temporal components preserve DATE semantics and fixed-offset moments', () 
 
 test('Temporal formatting uses ISO dates and truncates fractional seconds before the Unix epoch', () => {
   const date = Temporal.PlainDate.from('1999-01-02').withCalendar('hebrew')
-  const allDay = new VEvent({ start: date, end: Temporal.PlainDate.from('1999-01-03').withCalendar('hebrew') })
+  const allDay = new VEvent({ uid: crypto.randomUUID(), start: date, end: Temporal.PlainDate.from('1999-01-03').withCalendar('hebrew') })
   assert.ok(allDay.ics.includes('DTSTART;VALUE=DATE:19990102'))
   assert.ok(allDay.ics.includes('DTEND;VALUE=DATE:19990103'))
 
   const start = Temporal.Instant.from('1969-12-31T23:59:59.999999999Z')
-  const event = new VEvent({ start, end: start.add({ seconds: 1 }), stamp: start })
+  const event = new VEvent({ uid: crypto.randomUUID(), start, end: start.add({ seconds: 1 }), stamp: start })
   assert.ok(event.ics.includes('DTSTAMP:19691231T235959Z'))
   assert.ok(event.ics.includes('DTSTART:19691231T235959Z'))
   assert.ok(event.ics.includes('DTEND:19700101T000000Z'))
@@ -1278,7 +1362,7 @@ test('first repeated local time keeps TZID and daily recurrences at the same loc
     assert.equal(event.getFirstProperty('dtstart')!.getParameter('tzid'), zone)
     assert.deepEqual(new VEvent(inputs).timezones, [zone])
     assert.equal(parsed.getAllSubcomponents('vtimezone').length, 1)
-    ICAL.TimezoneService.register(zone, new ICAL.Timezone({ component: parsed.getFirstSubcomponent('vtimezone')! }))
+    ICAL.TimezoneService.register(new ICAL.Timezone({ component: parsed.getFirstSubcomponent('vtimezone')! }), zone)
     try {
       const iterator = new ICAL.Event(event).iterator()
       for (let i = 0; i < 3; i++) {
