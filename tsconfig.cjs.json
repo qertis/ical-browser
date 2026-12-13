@@ -1,10 +1,12 @@
 {
   "extends": "./tsconfig.json",
+  "include": ["lib/**/*"],
   "compilerOptions": {
+    "rootDir": "./lib",
+    "tsBuildInfoFile": "./.cache/tsc/cjs.tsbuildinfo",
+    "types": [],
     "outDir": "./dist/cjs",
     "module": "commonjs",
-    "removeComments": true,
-    "strict": true,
-    "target": "esnext"
+    "removeComments": true
   }
 }

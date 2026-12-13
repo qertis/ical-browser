@@ -17,8 +17,10 @@
   },
   "scripts": {
     "prebuild": "rm -rf dist",
-    "build": "tsc --build ./tsconfig.cjs.json ./tsconfig.esm.json ./tsconfig.types.json && mv dist/esm/index.js dist/esm/index.mjs && mv dist/cjs/index.js dist/cjs/index.cjs && node -e \"require('node:fs').writeFileSync('dist/cjs/package.json', JSON.stringify({type:'commonjs'}))\"",
+    "build": "tsc --build ./tsconfig.cjs.json ./tsconfig.esm.json ./tsconfig.types.json",
+    "postbuild": "mv dist/esm/index.js dist/esm/index.mjs && mv dist/cjs/index.js dist/cjs/index.cjs && echo '{\"type\":\"commonjs\"}' > dist/cjs/package.json",
     "watch": "tsx watch lib/index.ts",
+    "pretest": "tsc --noEmit",
     "test": "node --import tsx --test test/index.test.ts",
     "prepublish": "npm run build"
   },

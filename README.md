@@ -169,6 +169,8 @@ const event = new VEvent({
   uid: 'event-1@example.com',
   summary: 'Team meeting',
   description: 'Discuss project status',
+  organizer: { name: 'Jane Doe', uri: 'jane@example.com' },
+  attendee: { name: 'John Smith', uri: 'john@example.com' },
   start: Temporal.Instant.from('2026-07-01T10:00:00Z'),
   end: Temporal.Instant.from('2026-07-01T11:00:00Z'),
 })

@@ -1,6 +1,10 @@
 {
   "extends": "./tsconfig.json",
+  "include": ["lib/**/*"],
   "compilerOptions": {
+    "rootDir": "./lib",
+    "tsBuildInfoFile": "./.cache/tsc/types.tsbuildinfo",
+    "types": [],
     "outDir": "./dist/types",
     "declaration": true,
     "emitDeclarationOnly": true

@@ -1,13 +1,16 @@
 {
   "extends": "./tsconfig.json",
+  "include": ["lib/**/*"],
   "compilerOptions": {
+    "rootDir": "./lib",
+    "tsBuildInfoFile": "./.cache/tsc/esm.tsbuildinfo",
+    "types": [],
     "outDir": "./dist/esm",
     "module": "ESNext",
     "moduleResolution": "bundler",
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "isolatedModules": true,
-    "removeComments": true,
-    "strict": true
+    "removeComments": true
   }
 }
